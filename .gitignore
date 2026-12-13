@@ -1,0 +1,21 @@
+# SwiftPM and Xcode
+.build/
+build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+*.xcuserstate
+
+# Local development files
+.DS_Store
+.goal-spec[s]/
+
+# Distribution and signing files
+*.dmg
+*.zip
+*.p12
+*.mobileprovision
+*.cer
+*.key
+SHA256SUMS.txt

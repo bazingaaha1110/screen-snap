@@ -1,0 +1,88 @@
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Print toolchain versions
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Run tests
+        run: swift test
+
+      - name: Build Release with warnings as errors
+        run: swift build -c release -Xswiftc -warnings-as-errors
+
+      - name: Lint property lists and check localization parity
+        run: |
+          resources=Sources/ScreenSnap/Resources
+          plutil -lint Resources/Info.plist \
+            "$resources/en.lproj/Localizable.strings" \
+            "$resources/zh-Hans.lproj/Localizable.strings"
+          python3 - "$resources" <<'PY'
+          import pathlib
+          import plistlib
+          import re
+          import subprocess
+          import sys
+
+          resources = pathlib.Path(sys.argv[1])
+
+          def catalog(language):
+              strings = resources / f"{language}.lproj" / "Localizable.strings"
+              xml = subprocess.check_output(["plutil", "-convert", "xml1", "-o", "-", str(strings)])
+              return plistlib.loads(xml)
+
+          en, zh = catalog("en"), catalog("zh-Hans")
+          assert en and en.keys() == zh.keys(), (
+              f"Missing from en: {sorted(zh.keys() - en.keys())}; "
+              f"missing from zh-Hans: {sorted(en.keys() - zh.keys())}"
+          )
+          print(f"Localization parity: {len(en)} keys in both en and zh-Hans")
+
+          # Match the printf pattern used by DebugAutomation.swift.
+          pattern = re.compile(
+              r"%(?:[1-9][0-9]*\$)?[-+#0']*(?:[0-9]+|\*)?(?:\.(?:[0-9]+|\*))?(?:hh|ll|[hlLjztq])?[@diouxXfFeEgGaAcCsSp%]"
+          )
+          mismatches = sorted(key for key in en if sorted(pattern.findall(en[key])) != sorted(pattern.findall(zh[key])))
+          assert not mismatches, f"Format specifier mismatches: {mismatches}"
+          print(f"Localization format-specifier parity: {len(en)} keys checked, 0 mismatches")
+          PY
+
+      - name: Check Release binary for debug hooks
+        run: |
+          binary="$(swift build -c release --show-bin-path)/screen-snap"
+          strings "$binary" > "$RUNNER_TEMP/release-strings.txt"
+          nm "$binary" > "$RUNNER_TEMP/release-symbols.txt"
+          markers='VerificationFixture|--fixture|--debug-verify|--debug-screenshots|--debug-profile-cycles|DebugAutomation|ShowcaseArtwork'
+          if grep -En -- "$markers" "$RUNNER_TEMP/release-strings.txt" "$RUNNER_TEMP/release-symbols.txt"; then
+            echo 'Debug hooks found in the Release binary.'
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+          echo 'Release binary: 0 debug-hook matches in strings and nm'
+
+      - name: Build and verify an ad-hoc app bundle
+        run: |
+          SCREENSNAP_BUILD_DIR="$RUNNER_TEMP/build" zsh scripts/build-app.sh
+          app="$RUNNER_TEMP/build/screen-snap.app"
+          plutil -lint "$app/Contents/Info.plist" \
+            "$app/Contents/Resources/en.lproj/Localizable.strings" \
+            "$app/Contents/Resources/zh-Hans.lproj/Localizable.strings"
+          codesign --verify --deep --strict "$app"
