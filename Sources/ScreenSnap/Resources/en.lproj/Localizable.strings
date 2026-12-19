@@ -341,3 +341,13 @@
 "Yellow" = "Yellow";
 "Zoom In" = "Zoom In";
 "Zoom Out" = "Zoom Out";
+"annotation.action.bring_forward" = "Bring Forward";
+"annotation.action.bring_to_front" = "Bring to Front";
+"annotation.action.delete" = "Delete";
+"annotation.action.duplicate" = "Duplicate";
+"annotation.action.send_backward" = "Send Backward";
+"annotation.action.send_to_back" = "Send to Back";
+"settings.shortcut.duplicate_annotation" = "Duplicate Annotation";
+"settings.shortcut.layer_bounds" = "Bring to Front / Send to Back";
+"settings.shortcut.layer_order" = "Layer Forward / Backward";
+"settings.shortcut.nudge_annotation" = "Nudge Selected Annotation";

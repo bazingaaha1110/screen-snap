@@ -108,10 +108,9 @@ final class OverlayCanvas: NSView {
 
     private func drawAnnotationSelection(_ annotation: Annotation, clippedTo selection: CGRect, context: CGContext) {
         let outline = local(annotation.boundingRect())
-        guard !outline.isEmpty, outline.intersects(bounds) else { return }
+        guard !outline.isEmpty, outline.insetBy(dx: -8, dy: -8).intersects(bounds) else { return }
         context.saveGState()
         defer { context.restoreGState() }
-        context.clip(to: selection)
         context.setLineDash(phase: 0, lengths: [4, 2])
         strokeBorder(outline, context: context)
         context.setLineDash(phase: 0, lengths: [])
@@ -239,13 +238,17 @@ final class OverlayCanvas: NSView {
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseExited(with event: NSEvent) { controller?.pointerMoved(to: globalPoint(for: event)) }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        controller?.annotationCanvas.makeContextMenu(at: globalPoint(for: event))
+    }
+
     func refreshCursor() {
         let point = NSEvent.mouseLocation
         guard snapshot.display.frame.contains(point), let controller else { return }
         let localPoint = local(point)
         if let toolbar = controller.toolbarView(in: self), toolbar.frame.contains(localPoint) { return }
-        if let editor, editor.frame.contains(localPoint) {
-            NSCursor.iBeam.set()
+        if let editor, let window, let cursor = editor.cursor(atWindowPoint: window.convertPoint(fromScreen: point)) {
+            cursor.set()
         } else {
             controller.cursor(at: point).set()
         }

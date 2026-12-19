@@ -560,7 +560,7 @@ final class BeautifyEditorModel: AnnotationToolActions, AnnotationCanvasHost {
     func beginPointer(at point: CGPoint, clickCount: Int, tolerance: CGFloat) {
         HoverTooltipController.shared.hideAll()
         shortcutRouter.dismiss()
-        guard !isClosed, !exporting, annotationCanvas.finishText() else { return }
+        guard !isClosed, !exporting, annotationCanvas.finishTextResult() == .none else { return }
         let canvas = scrollView.canvas
         window?.makeFirstResponder(canvas)
         session.message = nil
@@ -645,6 +645,10 @@ final class BeautifyEditorModel: AnnotationToolActions, AnnotationCanvasHost {
         }
         guard !isClosed, !exporting else { return false }
         if shortcutRouter.handle(event, relativeTo: window, isEditingText: session.isEditingText) { return true }
+        if !(window?.firstResponder is NSTextView), annotationCanvas.handleSelectionShortcut(event) {
+            shortcutRouter.dismiss()
+            return true
+        }
         let action: () -> Void
         if modifiers == .command || modifiers == [.command, .shift] {
             switch key {
@@ -674,8 +678,6 @@ final class BeautifyEditorModel: AnnotationToolActions, AnnotationCanvasHost {
                     self.session.selectForEditing(nil)
                     self.chooseTool(nil)
                 }
-            } else if event.keyCode == 51 || event.keyCode == 117, session.selectedAnnotationID != nil {
-                action = annotationCanvas.deleteSelection
             } else if key == "v" {
                 action = { self.chooseTool(nil) }
             } else if let item = CaptureToolItem.forShortcut(key) {

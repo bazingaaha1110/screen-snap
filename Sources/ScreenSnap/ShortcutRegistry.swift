@@ -202,6 +202,10 @@ enum ShortcutCatalog {
 
     static let navigationShortcuts: [ShortcutReferenceItem] = [
         .init(labelKey: "Done Text", key: "⌘↩"),
+        .init(labelKey: "settings.shortcut.duplicate_annotation", key: "⌘D"),
+        .init(labelKey: "settings.shortcut.layer_order", key: "⌘] / ⌘["),
+        .init(labelKey: "settings.shortcut.layer_bounds", key: "⇧⌘] / ⇧⌘["),
+        .init(labelKey: "settings.shortcut.nudge_annotation", key: "settings.shortcut.arrows"),
         .init(labelKey: "settings.shortcut.delete_annotation", key: "⌫"),
         .init(labelKey: "settings.shortcut.color_hex", key: "C"),
         .init(labelKey: "settings.shortcut.full_screen", key: "⌘A"),

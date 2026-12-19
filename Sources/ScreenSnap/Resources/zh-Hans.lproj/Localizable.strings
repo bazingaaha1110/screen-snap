@@ -341,3 +341,13 @@
 "Yellow" = "黄色";
 "Zoom In" = "放大";
 "Zoom Out" = "缩小";
+"annotation.action.bring_forward" = "上移一层";
+"annotation.action.bring_to_front" = "置于顶层";
+"annotation.action.delete" = "删除";
+"annotation.action.duplicate" = "复制副本";
+"annotation.action.send_backward" = "下移一层";
+"annotation.action.send_to_back" = "置于底层";
+"settings.shortcut.duplicate_annotation" = "复制选中标注";
+"settings.shortcut.layer_bounds" = "置顶 / 置底图层";
+"settings.shortcut.layer_order" = "上移 / 下移图层";
+"settings.shortcut.nudge_annotation" = "微调选中标注";

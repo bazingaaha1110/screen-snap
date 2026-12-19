@@ -216,4 +216,99 @@ final class EditableAnnotationTests: XCTestCase {
         XCTAssertFalse(history.canUndo)
         XCTAssertFalse(history.canRedo)
     }
+
+    func testHitTestRespectsToleranceForTextStepCounterAndRedaction() {
+        let anchor = CGPoint(x: 40, y: 40)
+        let text = Annotation(tool: .text, points: [anchor], text: "Hi", fontSize: 18)
+        let textBounds = text.boundingRect()
+        let nearText = CGPoint(x: textBounds.maxX + 4, y: textBounds.midY)
+        XCTAssertFalse(text.hitTest(point: nearText, tolerance: 0))
+        XCTAssertTrue(text.hitTest(point: nearText, tolerance: 6))
+        XCTAssertEqual(text.boundingRect(), textBounds)
+
+        let step = Annotation(tool: .stepCounter, points: [anchor], lineWidth: 3)
+        let stepBounds = step.boundingRect()
+        let nearStep = CGPoint(x: stepBounds.maxX + 4, y: stepBounds.midY)
+        XCTAssertFalse(step.hitTest(point: nearStep, tolerance: 0))
+        XCTAssertTrue(step.hitTest(point: nearStep, tolerance: 6))
+        XCTAssertEqual(step.boundingRect(), stepBounds)
+
+        for tool in [AnnotationTool.pixelate, .blur] {
+            let area = Annotation(tool: tool, points: [CGPoint(x: 10, y: 10), CGPoint(x: 60, y: 50)])
+            let bounds = area.boundingRect()
+            let nearArea = CGPoint(x: bounds.maxX + 3, y: bounds.midY)
+            XCTAssertFalse(area.hitTest(point: nearArea, tolerance: 0), "\(tool)")
+            XCTAssertTrue(area.hitTest(point: nearArea, tolerance: 5), "\(tool)")
+            XCTAssertEqual(area.boundingRect(), bounds, "\(tool)")
+        }
+
+        let filled = Annotation(tool: .rectangle, points: [CGPoint(x: 10, y: 10), CGPoint(x: 60, y: 50)], isFilled: true)
+        let nearFilled = CGPoint(x: 64, y: 30)
+        XCTAssertFalse(filled.hitTest(point: nearFilled, tolerance: 0))
+        XCTAssertTrue(filled.hitTest(point: nearFilled, tolerance: 6))
+    }
+
+    func testDuplicateOffsetsWithinBoundsIncrementsStepNumberAndIsUndoable() {
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 150)
+        var history = AnnotationHistory()
+        let rect = Annotation(tool: .rectangle, points: [CGPoint(x: 20, y: 40), CGPoint(x: 60, y: 80)])
+        let step = Annotation(tool: .stepCounter, points: [CGPoint(x: 185, y: 16)], lineWidth: 3, stepNumber: 1)
+        history.append(rect)
+        history.append(step)
+
+        guard let rectCopy = history.duplicate(id: rect.id, offset: CGPoint(x: 16, y: -16), within: bounds) else {
+            return XCTFail("Expected duplicate rectangle")
+        }
+        XCTAssertNotEqual(rectCopy.id, rect.id)
+        XCTAssertEqual(rectCopy.boundingRect(), rect.boundingRect().offsetBy(dx: 16, dy: -16))
+        XCTAssertEqual(history.annotations.map(\.id), [rect.id, rectCopy.id, step.id])
+
+        guard let stepCopy = history.duplicate(id: step.id, offset: CGPoint(x: 16, y: -16), within: bounds) else {
+            return XCTFail("Expected duplicate step counter")
+        }
+        XCTAssertNotEqual(stepCopy.id, step.id)
+        XCTAssertEqual(stepCopy.stepNumber, 2)
+        XCTAssertTrue(bounds.contains(stepCopy.boundingRect()))
+        XCTAssertNotEqual(stepCopy.boundingRect(), step.boundingRect())
+
+        history.undo()
+        XCTAssertEqual(history.annotations.map(\.id), [rect.id, rectCopy.id, step.id])
+        history.redo()
+        XCTAssertEqual(history.annotations.count, 4)
+        history.undo()
+        history.undo()
+        XCTAssertEqual(history.annotations.map(\.id), [rect.id, step.id])
+    }
+
+    func testMoveLayerSupportsAllFourOrdersWithSingleUndo() {
+        let a = Annotation(tool: .rectangle, points: [.zero, CGPoint(x: 30, y: 30)])
+        let b = Annotation(tool: .text, points: [CGPoint(x: 5, y: 5)], text: "Top")
+        let c = Annotation(tool: .blur, points: [.zero, CGPoint(x: 40, y: 40)])
+        var history = AnnotationHistory()
+        history.append(a)
+        history.append(b)
+        history.append(c)
+
+        XCTAssertFalse(history.moveLayer(id: c.id, to: .forward))
+        XCTAssertFalse(history.moveLayer(id: a.id, to: .backward))
+        XCTAssertTrue(history.moveLayer(id: a.id, to: .forward))
+        XCTAssertEqual(history.annotations.map(\.id), [b.id, a.id, c.id])
+        XCTAssertTrue(history.moveLayer(id: c.id, to: .back))
+        XCTAssertEqual(history.annotations.map(\.id), [c.id, b.id, a.id])
+        XCTAssertTrue(history.moveLayer(id: b.id, to: .front))
+        XCTAssertEqual(history.annotations.map(\.id), [c.id, a.id, b.id])
+        XCTAssertTrue(history.moveLayer(id: b.id, to: .backward))
+        XCTAssertEqual(history.annotations.map(\.id), [c.id, b.id, a.id])
+
+        history.undo()
+        XCTAssertEqual(history.annotations.map(\.id), [c.id, a.id, b.id])
+        history.undo()
+        XCTAssertEqual(history.annotations.map(\.id), [c.id, b.id, a.id])
+        history.undo()
+        XCTAssertEqual(history.annotations.map(\.id), [b.id, a.id, c.id])
+        history.undo()
+        XCTAssertEqual(history.annotations.map(\.id), [a.id, b.id, c.id])
+        history.redo()
+        XCTAssertEqual(history.annotations.map(\.id), [b.id, a.id, c.id])
+    }
 }

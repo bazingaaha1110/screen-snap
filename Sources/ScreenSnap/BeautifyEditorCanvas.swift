@@ -201,6 +201,7 @@ final class BeautifyEditorCanvas: NSView {
         textRegion.frame = foreground
         textRegion.setBoundsSize(CGSize(width: sourceSize.width / sourceScale, height: sourceSize.height / sourceScale))
         textRegion.needsDisplay = true
+        textEditor?.displayZoom = zoom
         textEditor?.needsDisplay = true
         needsDisplay = true
         return geometryChanged
@@ -235,17 +236,16 @@ final class BeautifyEditorCanvas: NSView {
         preview.draw(in: context, destination: foreground)
         context.restoreGState()
         if drawsShadow { context.endTransparencyLayer() }
-        if let annotation = model?.session.selectedAnnotation, model?.session.isEditingText == false {
-            context.addPath(path)
-            context.clip()
-            drawSelection(annotation, context: context)
-        }
         context.restoreGState()
 
         let border = 1 / (window?.backingScaleFactor ?? 1)
         context.setStrokeColor(CanvasStagePalette.artboardRim(isDark: isDark).cgColor)
         context.setLineWidth(border)
         context.stroke(outputFrame.insetBy(dx: -border / 2, dy: -border / 2))
+
+        if let annotation = model?.session.selectedAnnotation, model?.session.isEditingText == false {
+            drawSelection(annotation, context: context)
+        }
     }
 
     private func drawStageBackground(context: CGContext, dirtyRect: CGRect, isDark: Bool) {
@@ -442,6 +442,8 @@ final class BeautifyEditorCanvas: NSView {
             NSCursor.closedHand.set()
         } else if isSpacePanning {
             NSCursor.openHand.set()
+        } else if let cursor = textEditor?.cursor(atWindowPoint: windowPoint) {
+            cursor.set()
         } else if let point = sourcePoint(forWindowPoint: windowPoint) {
             model?.cursor(at: point, tolerance: handleTolerance).set()
         }
@@ -530,6 +532,11 @@ final class BeautifyEditorCanvas: NSView {
         endPan(with: event)
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let point = sourcePoint(for: event) else { return nil }
+        return model?.annotationCanvas.makeContextMenu(at: point, hitTolerance: handleTolerance * 1.6)
+    }
+
     override func mouseMoved(with event: NSEvent) {
         if isDraggingPan {
             NSCursor.closedHand.set()
@@ -537,6 +544,10 @@ final class BeautifyEditorCanvas: NSView {
         }
         if isSpacePanning {
             NSCursor.openHand.set()
+            return
+        }
+        if let cursor = textEditor?.cursor(atWindowPoint: event.locationInWindow) {
+            cursor.set()
             return
         }
         if let point = sourcePoint(for: event) { model?.cursor(at: point, tolerance: handleTolerance).set() }
@@ -550,6 +561,7 @@ final class BeautifyEditorCanvas: NSView {
         let editor = InlineTextEditor(annotation: annotation.translated(by: -selection.minX, dy: -selection.minY),
                                       at: local, selection: CGRect(origin: .zero, size: selection.size),
                                       isExisting: isExisting, colorSpace: colorSpace)
+        editor.displayZoom = displayZoom
         textRegion.addSubview(editor)
         textEditor = editor
         window?.makeFirstResponder(editor.textView)
@@ -565,8 +577,11 @@ final class BeautifyEditorCanvas: NSView {
 
 private final class EditorTextRegion: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let target = super.hitTest(point)
-        return target === self ? nil : target
+        let local = convert(point, from: superview)
+        for subview in subviews.reversed() {
+            if let hit = subview.hitTest(local) { return hit }
+        }
+        return nil
     }
 }
 

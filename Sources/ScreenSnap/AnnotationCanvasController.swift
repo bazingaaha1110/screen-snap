@@ -27,6 +27,31 @@ final class CaptureSession {
         selectedAnnotationID.flatMap { history.annotation(id: $0) }
     }
 
+    struct StyleSnapshot {
+        var color: AnnotationColor
+        var lineWidth: CGFloat
+        var fontSize: CGFloat
+        var isBold: Bool
+        var hasTextBackground: Bool
+        var isFilled: Bool
+        var blurRadius: CGFloat
+    }
+
+    func styleSnapshot() -> StyleSnapshot {
+        StyleSnapshot(color: color, lineWidth: lineWidth, fontSize: fontSize, isBold: isBold,
+                      hasTextBackground: hasTextBackground, isFilled: isFilled, blurRadius: blurRadius)
+    }
+
+    func apply(_ snapshot: StyleSnapshot) {
+        color = snapshot.color
+        lineWidth = snapshot.lineWidth
+        fontSize = snapshot.fontSize
+        isBold = snapshot.isBold
+        hasTextBackground = snapshot.hasTextBackground
+        isFilled = snapshot.isFilled
+        blurRadius = snapshot.blurRadius
+    }
+
     func styled(_ annotation: Annotation) -> Annotation {
         var result = annotation
         result.color = color
@@ -74,8 +99,15 @@ final class AnnotationCanvasController: AnnotationToolActions {
     var onChange: ((Change) -> Void)?
     var isEnabled = true
 
+    enum TextFinishResult {
+        case none
+        case committed
+        case blocked
+    }
+
     private(set) weak var textSurface: (any AnnotationTextSurface)?
     private var editingID: UUID?
+    private var styleBeforeText: CaptureSession.StyleSnapshot?
     private var pointerEdit = PointerEdit.idle
     private var renderer: LayeredCanvasRenderer? = LayeredCanvasRenderer()
     private var pendingPreview: Task<Void, Never>?
@@ -151,6 +183,120 @@ final class AnnotationCanvasController: AnnotationToolActions {
         onChange?(.preview(force: true))
     }
 
+    func duplicateSelection(offset: CGPoint = CGPoint(x: 16, y: -16)) {
+        guard isEnabled, !isInteracting, !session.isEditingText,
+              let id = session.selectedAnnotationID, let selection = session.selection,
+              let copy = session.history.duplicate(id: id, offset: offset, within: selection) else { return }
+        session.selectForEditing(copy)
+        session.message = nil
+        onChange?(.preview(force: true))
+    }
+
+    func reorderSelection(_ order: AnnotationLayerOrder) {
+        guard isEnabled, !isInteracting, !session.isEditingText,
+              let id = session.selectedAnnotationID,
+              session.history.moveLayer(id: id, to: order) else { return }
+        session.selectForEditing(session.selectedAnnotation)
+        session.message = nil
+        onChange?(.preview(force: true))
+    }
+
+    @discardableResult
+    func nudgeSelection(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        guard isEnabled, !isInteracting, !session.isEditingText,
+              (123...126).contains(keyCode),
+              !modifiers.contains(.command), !modifiers.contains(.control),
+              let selection = session.selection, let annotation = session.selectedAnnotation else { return false }
+        let step: CGFloat = (modifiers.contains(.shift) || modifiers.contains(.option)) ? 10 : 1
+        let dx: CGFloat = keyCode == 123 ? -step : keyCode == 124 ? step : 0
+        let dy: CGFloat = keyCode == 125 ? -step : keyCode == 126 ? step : 0
+        let updated = AnnotationEditGeometry.edit(annotation, handle: nil, from: .zero, to: CGPoint(x: dx, y: dy),
+                                                  in: selection)
+        if updated != annotation {
+            session.history.update(updated)
+            session.selectForEditing(updated)
+            session.message = nil
+            onChange?(.preview(force: true))
+        }
+        return true
+    }
+
+    func handleSelectionShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, isEnabled, !isInteracting, !session.isEditingText,
+              session.selectedAnnotationID != nil else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.keyCode == 51 || event.keyCode == 117 {
+            deleteSelection()
+            return true
+        }
+        if nudgeSelection(keyCode: event.keyCode, modifiers: modifiers) { return true }
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if modifiers == .command {
+            if key == "d" { duplicateSelection(); return true }
+            if event.keyCode == 33 || key == "[" { reorderSelection(.backward); return true }
+            if event.keyCode == 30 || key == "]" { reorderSelection(.forward); return true }
+        } else if modifiers == [.command, .shift] {
+            if event.keyCode == 33 || key == "[" || key == "{" { reorderSelection(.back); return true }
+            if event.keyCode == 30 || key == "]" || key == "}" { reorderSelection(.front); return true }
+        }
+        return false
+    }
+
+    func makeContextMenu(at point: CGPoint, hitTolerance: CGFloat = 8) -> NSMenu? {
+        guard isEnabled, !isInteracting, !session.isEditingText else { return nil }
+        if let selection = session.selection, selection.contains(point),
+           let hit = session.history.hitTest(at: point, tolerance: hitTolerance) {
+            if session.selectedAnnotationID != hit.id {
+                session.selectForEditing(hit)
+                onChange?(.controls)
+            }
+        } else if let selected = session.selectedAnnotation,
+                  canDirectManipulate(selected, at: point, tolerance: hitTolerance) {
+            // Keep current selection when right-clicking its dashed outline.
+        } else {
+            return nil
+        }
+        guard let id = session.selectedAnnotationID,
+              let index = session.history.annotations.firstIndex(where: { $0.id == id }) else { return nil }
+        let last = session.history.annotations.count - 1
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(ClosureMenuItem(L10n.tr("annotation.action.duplicate"), keyEquivalent: "d", modifiers: .command) { [weak self] in
+            self?.duplicateSelection()
+        })
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(L10n.tr("annotation.action.bring_forward"), keyEquivalent: "]", modifiers: .command,
+                                     enabled: index < last) { [weak self] in
+            self?.reorderSelection(.forward)
+        })
+        menu.addItem(ClosureMenuItem(L10n.tr("annotation.action.bring_to_front"), keyEquivalent: "]", modifiers: [.command, .shift],
+                                     enabled: index < last) { [weak self] in
+            self?.reorderSelection(.front)
+        })
+        menu.addItem(ClosureMenuItem(L10n.tr("annotation.action.send_backward"), keyEquivalent: "[", modifiers: .command,
+                                     enabled: index > 0) { [weak self] in
+            self?.reorderSelection(.backward)
+        })
+        menu.addItem(ClosureMenuItem(L10n.tr("annotation.action.send_to_back"), keyEquivalent: "[", modifiers: [.command, .shift],
+                                     enabled: index > 0) { [weak self] in
+            self?.reorderSelection(.back)
+        })
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(L10n.tr("annotation.action.delete"), keyEquivalent: "\u{08}", modifiers: []) { [weak self] in
+            self?.deleteSelection()
+        })
+        return menu
+    }
+
+    private func canDirectManipulate(_ annotation: Annotation, at point: CGPoint, tolerance: CGFloat) -> Bool {
+        if annotation.hitTest(point: point, tolerance: tolerance) { return true }
+        let rect = annotation.boundingRect()
+        guard !rect.isNull, !rect.isEmpty else { return false }
+        let outer = rect.insetBy(dx: -tolerance, dy: -tolerance)
+        let inner = rect.insetBy(dx: tolerance, dy: tolerance)
+        return outer.contains(point) && (inner.isEmpty || !inner.contains(point))
+    }
+
     func resizeHandle(at point: CGPoint, tolerance: CGFloat) -> AnnotationResizeHandle? {
         guard let selection = session.selection, selection.insetBy(dx: -tolerance, dy: -tolerance).contains(point),
               let annotation = session.selectedAnnotation else { return nil }
@@ -175,6 +321,15 @@ final class AnnotationCanvasController: AnnotationToolActions {
             return false
         }
         if let tool = session.tool {
+            if let selected = session.selectedAnnotation,
+               canDirectManipulate(selected, at: point, tolerance: hitTolerance) {
+                if selected.tool == .text, clickCount >= 2 {
+                    beginText(at: point, selection: selection, annotation: selected, existing: true, surface: surface(selected))
+                } else {
+                    beginTransform(at: point, annotation: selected)
+                }
+                return true
+            }
             if tool == .text {
                 let annotation = session.styled(Annotation(tool: .text, points: [point]))
                 beginText(at: point, selection: selection, annotation: annotation, existing: false, surface: surface(nil))
@@ -182,6 +337,7 @@ final class AnnotationCanvasController: AnnotationToolActions {
                 let annotation = session.styled(Annotation(tool: tool, points: [point], stepNumber: session.history.nextStepNumber))
                 if tool == .stepCounter {
                     session.history.append(annotation)
+                    session.selectForEditing(annotation)
                 } else {
                     session.draft = annotation
                     pointerEdit = .draw
@@ -228,7 +384,10 @@ final class AnnotationCanvasController: AnnotationToolActions {
         case .idle:
             return
         case .draw:
-            if let draft = session.draft, !draft.boundingRect().isEmpty { session.history.append(draft) }
+            if let draft = session.draft, !draft.boundingRect().isEmpty {
+                session.history.append(draft)
+                session.selectForEditing(draft)
+            }
             session.draft = nil
         case let .transform(_, _, _, before):
             session.history.commitSnapshot(before: before)
@@ -241,12 +400,21 @@ final class AnnotationCanvasController: AnnotationToolActions {
         if case let .transform(_, _, handle, _) = pointerEdit {
             return handle.map { CursorFactory.cursor(for: $0) } ?? .closedHand
         }
-        return resizeHandle(at: point, tolerance: tolerance).map { CursorFactory.cursor(for: $0) }
+        if let handle = resizeHandle(at: point, tolerance: tolerance) {
+            return CursorFactory.cursor(for: handle)
+        }
+        if session.tool != nil, let selected = session.selectedAnnotation,
+           canDirectManipulate(selected, at: point, tolerance: tolerance) {
+            return .openHand
+        }
+        return nil
     }
 
     private func beginText(at point: CGPoint, selection: CGRect, annotation: Annotation, existing: Bool,
                            surface: any AnnotationTextSurface) {
+        let priorStyle = session.styleSnapshot()
         guard surface.beginAnnotationText(annotation, at: point, selection: selection, isExisting: existing) else { return }
+        styleBeforeText = priorStyle
         textSurface = surface
         editingID = existing ? annotation.id : nil
         session.isEditingText = true
@@ -256,8 +424,10 @@ final class AnnotationCanvasController: AnnotationToolActions {
     func handleTextKey(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, session.isEditingText, !textHasMarkedInput else { return false }
         if event.keyCode == 53 {
+            let priorStyle = styleBeforeText
             textSurface?.discardAnnotationText()
             clearTextState()
+            if let priorStyle { session.apply(priorStyle) }
             session.selectForEditing(session.selectedAnnotation)
             onChange?(.preview(force: true))
             return true
@@ -270,14 +440,16 @@ final class AnnotationCanvasController: AnnotationToolActions {
 
     func commitText() { _ = finishText() }
 
-    func finishText() -> Bool {
-        guard let textSurface else { return true }
-        guard !textSurface.textHasMarkedInput else { return false }
+    func finishText() -> Bool { finishTextResult() != .blocked }
+
+    func finishTextResult() -> TextFinishResult {
+        guard let textSurface else { return .none }
+        guard !textSurface.textHasMarkedInput else { return .blocked }
         guard textSurface.textFitsSelection else {
             session.message = L10n.tr("Text exceeds the selection · Shorten it or use a smaller font")
             textSurface.restoreAnnotationTextFocus()
             onChange?(.controls)
-            return false
+            return .blocked
         }
         let existing = editingID
         let annotation = textSurface.takeAnnotationText()
@@ -288,18 +460,20 @@ final class AnnotationCanvasController: AnnotationToolActions {
                 session.selectForEditing(annotation)
             } else {
                 session.history.append(annotation)
+                session.selectForEditing(annotation)
             }
         } else if let existing {
             session.history.remove(id: existing)
             session.selectForEditing(nil)
         }
         onChange?(.preview(force: true))
-        return true
+        return .committed
     }
 
     private func clearTextState() {
         textSurface = nil
         editingID = nil
+        styleBeforeText = nil
         session.isEditingText = false
         session.message = nil
     }
@@ -598,4 +772,22 @@ extension CGRect {
         let overlap = intersection(other)
         return overlap.isEmpty ? 0 : overlap.width * overlap.height
     }
+}
+
+@MainActor
+private final class ClosureMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(_ title: String, keyEquivalent: String = "", modifiers: NSEvent.ModifierFlags = [],
+         enabled: Bool = true, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(invoke), keyEquivalent: keyEquivalent)
+        keyEquivalentModifierMask = modifiers
+        isEnabled = enabled
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
+
+    @objc private func invoke() { handler() }
 }

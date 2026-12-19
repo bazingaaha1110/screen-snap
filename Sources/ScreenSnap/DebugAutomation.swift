@@ -677,6 +677,8 @@ enum DebugAutomation {
                     && controller.session.history.annotation(id: text.id) == nil, "Forward Delete removes only the selected annotation")
         controller.undo()
         try require(controller.session.history.annotation(id: text.id) == movedText, "Undo restores the deleted annotation")
+        try await verifyOverlayEditingEnhancements(controller: controller, canvas: canvas, selection: selection,
+                                                   expectedText: movedText!, directory: directory)
         let annotations = controller.session.history.annotations
         let outside = CGPoint(x: frame.minX + 12, y: frame.minY + 12)
         controller.mouseDown(at: outside, clickCount: 1, in: canvas)
@@ -1036,6 +1038,228 @@ enum DebugAutomation {
         canvas.mouseDown(with: try event(.leftMouseDown, at: edge))
         canvas.mouseUp(with: try event(.leftMouseUp, at: edge))
         try require(editor.session.selectedAnnotationID == annotation.id, "Select/Edit hits the new vector annotation")
+        try verifyEditorEditingEnhancements(editor, selection: selection, window: window, annotationID: annotation.id)
+    }
+
+    private static func verifyOverlayEditingEnhancements(
+        controller: OverlayController, canvas: OverlayCanvas, selection: CGRect,
+        expectedText: Annotation, directory: URL
+    ) async throws {
+        guard let window = canvas.window else { throw VerificationError("Overlay canvas lacks a window.") }
+        let baseAnnotations = controller.session.history.annotations
+        let baseCount = baseAnnotations.count
+
+        // 1. Border drag while editing text + IME marked-text guard + Esc rollback of text & position.
+        controller.chooseTool(nil)
+        let textBounds = expectedText.boundingRect()
+        let textCenter = CGPoint(x: textBounds.midX, y: textBounds.midY)
+        controller.mouseDown(at: textCenter, clickCount: 2, in: canvas)
+        controller.mouseUp(at: textCenter)
+        guard let textEditor = canvas.subviews.compactMap({ $0 as? InlineTextEditor }).first else {
+            throw VerificationError("Reopening text editor for border-drag test failed.")
+        }
+        let initialTextFrame = textEditor.textFrameInSuperview
+        let borderLocal = CGPoint(x: initialTextFrame.minX - 2, y: initialTextFrame.midY)
+        let borderInWindow = canvas.convert(borderLocal, to: nil)
+        try require(textEditor.hitTest(borderLocal) === textEditor, "InlineTextEditor border hits the drag view")
+        try require(textEditor.cursor(atWindowPoint: borderInWindow) == .openHand,
+                    "InlineTextEditor border reports openHand cursor")
+
+        // Marked IME text must suppress border dragging.
+        let imeRange = textEditor.textView.selectedRange()
+        textEditor.textView.setMarkedText("拼", selectedRange: NSRange(location: 1, length: 0), replacementRange: imeRange)
+        try require(textEditor.textView.hasMarkedText() && textEditor.hitTest(borderLocal) !== textEditor,
+                    "InlineTextEditor disables border dragging during active IME composition")
+        textEditor.textView.unmarkText()
+
+        func dragBorder(from start: CGPoint, to end: CGPoint) throws {
+            guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: start, modifierFlags: [], timestamp: 0,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                  let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: end, modifierFlags: [], timestamp: 0,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                  let up = NSEvent.mouseEvent(with: .leftMouseUp, location: end, modifierFlags: [], timestamp: 0,
+                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+                throw VerificationError("Failed to synthesize border drag events.")
+            }
+            textEditor.mouseDown(with: down)
+            textEditor.mouseDragged(with: drag)
+            textEditor.mouseUp(with: up)
+        }
+        let movedWindow = CGPoint(x: borderInWindow.x + 28, y: borderInWindow.y - 16)
+        try dragBorder(from: borderInWindow, to: movedWindow)
+        let movedTextFrame = textEditor.textFrameInSuperview
+        try require(abs(movedTextFrame.minX - initialTextFrame.minX - 28) < 2
+                    && abs(movedTextFrame.minY - initialTextFrame.minY + 16) < 2,
+                    "Dragging InlineTextEditor border moves the live text box")
+        controller.chooseColor(.purple)
+        try sendKey(53, characters: "\u{1B}", to: controller, canvas: canvas)
+        try require(!controller.session.isEditingText && controller.session.history.annotation(id: expectedText.id) == expectedText,
+                    "Escape cancels both border move and text edits cleanly")
+
+        // 2. Click outside commits text ONLY (no pass-through), auto-selects it, keeps .text tool active, and allows direct drag.
+        controller.chooseTool(.text)
+        let insertPt = CGPoint(x: selection.minX + 60, y: selection.minY + 80)
+        controller.mouseDown(at: insertPt, clickCount: 1, in: canvas)
+        controller.mouseUp(at: insertPt)
+        guard let newEditor = canvas.subviews.compactMap({ $0 as? InlineTextEditor }).first else {
+            throw VerificationError("Opening new text editor failed.")
+        }
+        newEditor.textView.insertText("MoveMe", replacementRange: NSRange(location: 0, length: 0))
+        let outsidePt = CGPoint(x: selection.maxX - 24, y: selection.minY + 24)
+        controller.mouseDown(at: outsidePt, clickCount: 1, in: canvas)
+        controller.mouseUp(at: outsidePt)
+        guard let created = controller.session.history.annotations.last, created.tool == .text else {
+            throw VerificationError("Clicking empty canvas did not commit new text.")
+        }
+        try require(!controller.session.isEditingText
+                    && controller.session.history.annotations.count == baseCount + 1
+                    && controller.session.selectedAnnotationID == created.id
+                    && controller.session.tool == .text,
+                    "Clicking empty space commits text without pass-through, auto-selects it, and keeps .text active")
+        let createdBounds = created.boundingRect()
+        let createdMid = CGPoint(x: createdBounds.midX, y: createdBounds.midY)
+        controller.mouseDown(at: createdMid, clickCount: 1, in: canvas)
+        controller.mouseDragged(to: CGPoint(x: createdMid.x + 22, y: createdMid.y + 10))
+        controller.mouseUp(at: CGPoint(x: createdMid.x + 22, y: createdMid.y + 10))
+        try require(controller.session.history.annotation(id: created.id) != created,
+                    "Dragging newly selected text works directly while .text tool remains active")
+        controller.undo()
+        controller.undo()
+        try require(controller.session.history.annotations == baseAnnotations, "Undo restores annotations after direct text tests")
+
+        // 3. Arrow nudge (1pt / 10pt), ⌘D duplicate, Z-order shortcuts (incl. shifted { and }), and context menu.
+        controller.chooseTool(nil)
+        controller.session.selectForEditing(expectedText)
+        let beforeNudge = expectedText.boundingRect()
+        try sendKey(124, characters: "\u{F703}", to: controller, canvas: canvas)
+        try sendKey(126, characters: "\u{F700}", modifiers: .shift, to: controller, canvas: canvas)
+        guard let nudged = controller.session.history.annotation(id: expectedText.id) else {
+            throw VerificationError("Nudged annotation missing.")
+        }
+        try require(abs(nudged.boundingRect().minX - (beforeNudge.minX + 1)) < 0.01
+                    && abs(nudged.boundingRect().minY - (beforeNudge.minY + 10)) < 0.01,
+                    "Overlay Arrow nudges selected annotation by 1pt and Shift-Arrow by 10pt")
+        try sendKey(2, characters: "d", modifiers: .command, to: controller, canvas: canvas)
+        guard let duplicated = controller.session.selectedAnnotation, duplicated.id != expectedText.id else {
+            throw VerificationError("Command-D did not duplicate and select annotation.")
+        }
+        try require(controller.session.history.annotations.count == baseCount + 1, "Command-D adds one copy")
+        try sendKey(33, characters: "{", modifiers: [.command, .shift], to: controller, canvas: canvas)
+        try require(controller.session.history.annotations.first?.id == duplicated.id,
+                    "Shift-Command-[ ({) sends annotation to back")
+        try sendKey(30, characters: "}", modifiers: [.command, .shift], to: controller, canvas: canvas)
+        try require(controller.session.history.annotations.last?.id == duplicated.id,
+                    "Shift-Command-] (}) brings annotation to front")
+        try sendKey(33, characters: "[", modifiers: .command, to: controller, canvas: canvas)
+        try require(controller.session.history.annotations.dropLast().last?.id == duplicated.id,
+                    "Command-[ moves annotation backward one layer")
+        try sendKey(30, characters: "]", modifiers: .command, to: controller, canvas: canvas)
+        try require(controller.session.history.annotations.last?.id == duplicated.id,
+                    "Command-] moves annotation forward one layer")
+        let menuPt = CGPoint(x: duplicated.boundingRect().midX, y: duplicated.boundingRect().midY)
+        let menu = controller.annotationCanvas.makeContextMenu(at: menuPt)
+        try require(menu != nil && (menu?.items.filter { !$0.isSeparatorItem }.count == 6),
+                    "Context menu exposes Duplicate, 4 Z-order items, and Delete")
+        try await record(canvas, name: "04b-editing-enhancements", in: directory)
+        for _ in 0..<7 { controller.undo() }
+        try require(controller.session.history.annotations == baseAnnotations, "Undo unwinds overlay enhancement checks")
+        controller.session.selectForEditing(expectedText)
+    }
+
+    private static func verifyEditorEditingEnhancements(
+        _ editor: BeautifyEditorWindow, selection: CGRect, window: NSWindow, annotationID: UUID
+    ) throws {
+        let model = editor.model
+        let canvas = editor.canvas
+        let baseAnnotations = editor.session.history.annotations
+        guard let original = editor.session.history.annotation(id: annotationID) else {
+            throw VerificationError("Editor annotation missing.")
+        }
+
+        // Arrow nudge (1pt, Option 10pt) inside BeautifyEditorWindow.
+        try sendKey(124, characters: "\u{F703}", to: editor, window: window)
+        try sendKey(125, characters: "\u{F701}", modifiers: .option, to: editor, window: window)
+        guard let nudged = editor.session.history.annotation(id: annotationID) else {
+            throw VerificationError("Nudged editor annotation missing.")
+        }
+        try require(abs(nudged.boundingRect().minX - (original.boundingRect().minX + 1)) < 0.01
+                    && abs(nudged.boundingRect().minY - (original.boundingRect().minY - 10)) < 0.01,
+                    "Editor Arrow nudges by 1pt and Option-Arrow by 10pt")
+
+        // Duplicate, Z-order (incl. shifted { and }), and right-click menu.
+        try sendKey(2, characters: "d", modifiers: .command, to: editor, window: window)
+        guard let dup = editor.session.selectedAnnotation, dup.id != annotationID else {
+            throw VerificationError("Editor Command-D failed.")
+        }
+        try sendKey(33, characters: "{", modifiers: [.command, .shift], to: editor, window: window)
+        try require(editor.session.history.annotations.first?.id == dup.id, "Editor Shift-Command-[ sends to back")
+        try sendKey(30, characters: "}", modifiers: [.command, .shift], to: editor, window: window)
+        try require(editor.session.history.annotations.last?.id == dup.id, "Editor Shift-Command-] brings to front")
+        let dupRect = dup.boundingRect()
+        let dupPoint = canvas.convert(canvas.viewPoint(for: CGPoint(x: dupRect.midX, y: dupRect.maxY)), to: nil)
+        guard let rightClick = NSEvent.mouseEvent(with: .rightMouseDown, location: dupPoint, modifierFlags: [], timestamp: 0,
+                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+            throw VerificationError("Failed to synthesize right-click.")
+        }
+        let editorMenu = canvas.menu(for: rightClick)
+        try require(editorMenu != nil && (editorMenu?.items.filter { !$0.isSeparatorItem }.count == 6),
+                    "Editor context menu exposes 6 annotation actions")
+        for _ in 0..<5 { model.undo() }
+        try require(editor.session.history.annotations == baseAnnotations, "Editor undo unwinds nudge/duplicate/layer checks")
+
+        // Zoomed text border drag + click outside commit without pass-through.
+        let priorZoom = model.zoom
+        model.changeZoom(by: 1.25)
+        try sendKey(17, characters: "t", to: editor, window: window)
+        let textPoint = CGPoint(x: selection.minX + selection.width * 0.2, y: selection.minY + selection.height * 0.72)
+        let textWindow = canvas.convert(canvas.viewPoint(for: textPoint), to: nil)
+        guard let td = NSEvent.mouseEvent(with: .leftMouseDown, location: textWindow, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+              let tu = NSEvent.mouseEvent(with: .leftMouseUp, location: textWindow, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+            throw VerificationError("Failed to synthesize editor text open.")
+        }
+        canvas.mouseDown(with: td)
+        canvas.mouseUp(with: tu)
+        guard let editorText = canvas.textEditor else {
+            throw VerificationError("Editor did not open InlineTextEditor.")
+        }
+        editorText.textView.insertText("ZoomDrag", replacementRange: NSRange(location: 0, length: 0))
+        let startFrame = editorText.textFrameInSuperview
+        let borderInWindow = editorText.superview!.convert(CGPoint(x: startFrame.minX - 2 / max(editorText.displayZoom, 0.2), y: startFrame.midY), to: nil)
+        let targetInWindow = CGPoint(x: borderInWindow.x + 30, y: borderInWindow.y - 18)
+        guard let bd = NSEvent.mouseEvent(with: .leftMouseDown, location: borderInWindow, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+              let bm = NSEvent.mouseEvent(with: .leftMouseDragged, location: targetInWindow, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+              let bu = NSEvent.mouseEvent(with: .leftMouseUp, location: targetInWindow, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+            throw VerificationError("Failed to synthesize zoomed border drag.")
+        }
+        editorText.mouseDown(with: bd)
+        editorText.mouseDragged(with: bm)
+        editorText.mouseUp(with: bu)
+        let movedFrame = editorText.textFrameInSuperview
+        try require(movedFrame.minX > startFrame.minX + 10 && movedFrame.minY < startFrame.minY - 5,
+                    "Zoomed editor InlineTextEditor border drag translates accurately")
+        // Click empty canvas commits text ONLY without opening a second text box.
+        let emptyWindow = canvas.convert(canvas.viewPoint(for: CGPoint(x: selection.minX + 20, y: selection.minY + 20)), to: nil)
+        guard let ed = NSEvent.mouseEvent(with: .leftMouseDown, location: emptyWindow, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+              let eu = NSEvent.mouseEvent(with: .leftMouseUp, location: emptyWindow, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+            throw VerificationError("Failed to synthesize editor empty click.")
+        }
+        canvas.mouseDown(with: ed)
+        canvas.mouseUp(with: eu)
+        try require(!editor.session.isEditingText
+                    && editor.session.history.annotations.count == baseAnnotations.count + 1
+                    && editor.session.selectedAnnotationID == editor.session.history.annotations.last?.id,
+                    "Editor click outside commits text without spawning a duplicate box")
+        model.undo()
+        editor.session.selectForEditing(original)
+        try sendKey(9, characters: "v", to: editor, window: window)
+        if priorZoom == .fit { model.setFitZoom() }
     }
 
     private static func verifyEditorZoomAndPan(_ editor: BeautifyEditorWindow, window: NSWindow) async throws {

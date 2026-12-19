@@ -10,8 +10,12 @@ extension Annotation {
 
     public func hitTest(point: CGPoint, tolerance: CGFloat = 8) -> Bool {
         guard point.isFinite else { return false }
-        if tool == .text { return boundingRect().contains(point) }
         let tolerance = tolerance.isFinite ? max(0, tolerance) : 0
+        if tool == .text {
+            let rect = boundingRect()
+            guard !rect.isNull, !rect.isEmpty else { return false }
+            return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(point)
+        }
         return outline(tolerance: tolerance)?.contains(point) ?? false
     }
 
@@ -165,8 +169,10 @@ extension Annotation {
         case .rectangle, .ellipse, .pixelate, .blur:
             let rect = endpointRect
             guard !rect.isEmpty else { return nil }
-            let path = tool == .ellipse ? CGPath(ellipseIn: rect, transform: nil) : CGPath(rect: rect, transform: nil)
-            return isFilled || tool == .pixelate || tool == .blur ? path : stroked(path, tolerance: tolerance)
+            let solid = isFilled || tool == .pixelate || tool == .blur
+            let hitRect = solid && tolerance > 0 ? rect.insetBy(dx: -tolerance, dy: -tolerance) : rect
+            let path = tool == .ellipse ? CGPath(ellipseIn: hitRect, transform: nil) : CGPath(rect: hitRect, transform: nil)
+            return solid ? path : stroked(path, tolerance: tolerance)
         case .line, .arrow:
             guard first != last else { return nil }
             let path = CGMutablePath()
@@ -183,7 +189,7 @@ extension Annotation {
             let width = renderedStrokeWidth
             return width > 0 ? circle(at: first, radius: width / 2 + tolerance) : nil
         case .stepCounter:
-            return circle(at: first, radius: stepRadius)
+            return circle(at: first, radius: stepRadius + tolerance)
         case .text:
             return nil
         }

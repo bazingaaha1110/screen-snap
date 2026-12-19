@@ -243,7 +243,7 @@ final class OverlayController: NSObject, NSWindowDelegate, AnnotationCanvasHost 
         guard !exporting, !isClosed else { return }
         HoverTooltipController.shared.hideAll()
         shortcutRouter.dismiss()
-        guard annotationCanvas.finishText() else { return }
+        guard annotationCanvas.finishTextResult() == .none else { return }
         let point = AnnotationEditGeometry.clamped(rawPoint, to: desktopBounds)
         lastInteractionPoint = point
         canvas.window?.makeKeyAndOrderFront(nil)
@@ -488,8 +488,9 @@ final class OverlayController: NSObject, NSWindowDelegate, AnnotationCanvasHost 
         if event.keyCode == 53 { cancel(); return true }
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let action: () -> Void
-        if event.keyCode == 51 || event.keyCode == 117, session.selectedAnnotationID != nil {
-            action = annotationCanvas.deleteSelection
+        if annotationCanvas.handleSelectionShortcut(event) {
+            shortcutRouter.dismiss()
+            return true
         } else if (123...126).contains(event.keyCode), !modifiers.contains(.command), !modifiers.contains(.control),
                   adjustSelection(with: event.keyCode, modifiers: modifiers) {
             shortcutRouter.dismiss()

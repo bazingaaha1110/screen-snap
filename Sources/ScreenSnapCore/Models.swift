@@ -82,6 +82,10 @@ public enum AnnotationResizeHandle: CaseIterable, Equatable, Sendable {
     case lowerLeft, lower, lowerRight, left, right, upperLeft, upper, upperRight, startPoint, endPoint
 }
 
+public enum AnnotationLayerOrder: CaseIterable, Equatable, Sendable {
+    case forward, backward, front, back
+}
+
 public struct Annotation: Identifiable, Equatable, Sendable {
     public var id: UUID
     public var tool: AnnotationTool
@@ -181,6 +185,63 @@ public struct AnnotationHistory {
         let before = annotations
         annotations.remove(at: index)
         commitSnapshot(before: before)
+    }
+
+    @discardableResult
+    public mutating func duplicate(
+        id: UUID, offset: CGPoint = CGPoint(x: 16, y: -16), within bounds: CGRect? = nil
+    ) -> Annotation? {
+        guard let index = annotations.firstIndex(where: { $0.id == id }) else { return nil }
+        let original = annotations[index]
+        var copy = original
+        copy.id = UUID()
+        if copy.tool == .stepCounter {
+            copy.stepNumber = nextStepNumber
+        }
+        let rect = original.boundingRect()
+        let delta: CGPoint
+        if let bounds, !rect.isNull, !rect.isEmpty {
+            let preferred = clampedDelta(offset, for: rect, within: bounds)
+            if preferred.x == 0 && preferred.y == 0 && (offset.x != 0 || offset.y != 0) {
+                delta = clampedDelta(CGPoint(x: -offset.x, y: -offset.y), for: rect, within: bounds)
+            } else {
+                delta = preferred
+            }
+        } else {
+            delta = offset
+        }
+        copy = copy.translated(by: delta.x, dy: delta.y)
+        let before = annotations
+        annotations.insert(copy, at: index + 1)
+        commitSnapshot(before: before)
+        return copy
+    }
+
+    @discardableResult
+    public mutating func moveLayer(id: UUID, to order: AnnotationLayerOrder) -> Bool {
+        guard let index = annotations.firstIndex(where: { $0.id == id }) else { return false }
+        let last = annotations.count - 1
+        let target: Int
+        switch order {
+        case .forward: target = min(last, index + 1)
+        case .backward: target = max(0, index - 1)
+        case .front: target = last
+        case .back: target = 0
+        }
+        guard target != index else { return false }
+        let before = annotations
+        let item = annotations.remove(at: index)
+        annotations.insert(item, at: target)
+        commitSnapshot(before: before)
+        return true
+    }
+
+    private func clampedDelta(_ delta: CGPoint, for rect: CGRect, within bounds: CGRect) -> CGPoint {
+        let dx = rect.width <= bounds.width
+            ? min(max(delta.x, bounds.minX - rect.minX), bounds.maxX - rect.maxX) : 0
+        let dy = rect.height <= bounds.height
+            ? min(max(delta.y, bounds.minY - rect.minY), bounds.maxY - rect.maxY) : 0
+        return CGPoint(x: dx, y: dy)
     }
 
     public func annotation(id: UUID) -> Annotation? {
