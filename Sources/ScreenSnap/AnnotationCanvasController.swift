@@ -320,6 +320,16 @@ final class AnnotationCanvasController: AnnotationToolActions {
             session.selectForEditing(nil)
             return false
         }
+        if let hit = session.history.hitTest(at: point, tolerance: hitTolerance) {
+            session.selectForEditing(hit)
+            onChange?(.controls)
+            if hit.tool == .text, clickCount >= 2 {
+                beginText(at: point, selection: selection, annotation: hit, existing: true, surface: surface(hit))
+            } else {
+                beginTransform(at: point, annotation: hit)
+            }
+            return true
+        }
         if let tool = session.tool {
             if let selected = session.selectedAnnotation,
                canDirectManipulate(selected, at: point, tolerance: hitTolerance) {
@@ -346,17 +356,8 @@ final class AnnotationCanvasController: AnnotationToolActions {
             }
             return true
         }
-        guard let annotation = session.history.hitTest(at: point, tolerance: hitTolerance) else {
-            session.selectForEditing(nil)
-            return false
-        }
-        session.selectForEditing(annotation)
-        if annotation.tool == .text, clickCount >= 2 {
-            beginText(at: point, selection: selection, annotation: annotation, existing: true, surface: surface(annotation))
-        } else {
-            beginTransform(at: point, annotation: annotation)
-        }
-        return true
+        session.selectForEditing(nil)
+        return false
     }
 
     func movePointer(to point: CGPoint) {
@@ -403,9 +404,14 @@ final class AnnotationCanvasController: AnnotationToolActions {
         if let handle = resizeHandle(at: point, tolerance: tolerance) {
             return CursorFactory.cursor(for: handle)
         }
-        if session.tool != nil, let selected = session.selectedAnnotation,
-           canDirectManipulate(selected, at: point, tolerance: tolerance) {
-            return .openHand
+        if session.tool != nil {
+            if let selected = session.selectedAnnotation,
+               canDirectManipulate(selected, at: point, tolerance: tolerance) {
+                return .openHand
+            }
+            if session.history.hitTest(at: point, tolerance: tolerance) != nil {
+                return .openHand
+            }
         }
         return nil
     }

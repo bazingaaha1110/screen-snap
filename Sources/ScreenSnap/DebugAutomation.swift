@@ -1123,6 +1123,17 @@ enum DebugAutomation {
         controller.mouseUp(at: CGPoint(x: createdMid.x + 22, y: createdMid.y + 10))
         try require(controller.session.history.annotation(id: created.id) != created,
                     "Dragging newly selected text works directly while .text tool remains active")
+        // Selecting an earlier annotation (previous text or earlier shape) also works while .text remains active.
+        controller.mouseDown(at: textCenter, clickCount: 1, in: canvas)
+        controller.mouseUp(at: textCenter)
+        try require(controller.session.selectedAnnotationID == expectedText.id && controller.session.tool == .text,
+                    "Clicking a previous text annotation selects it while .text tool remains active")
+        let firstRect = baseAnnotations[0]
+        let firstRectEdge = CGPoint(x: firstRect.boundingRect().midX, y: firstRect.boundingRect().maxY)
+        controller.mouseDown(at: firstRectEdge, clickCount: 1, in: canvas)
+        controller.mouseUp(at: firstRectEdge)
+        try require(controller.session.selectedAnnotationID == firstRect.id && controller.session.tool == .text,
+                    "Clicking an earlier non-text annotation selects it while .text tool remains active")
         controller.undo()
         controller.undo()
         try require(controller.session.history.annotations == baseAnnotations, "Undo restores annotations after direct text tests")
@@ -1256,6 +1267,19 @@ enum DebugAutomation {
                     && editor.session.history.annotations.count == baseAnnotations.count + 1
                     && editor.session.selectedAnnotationID == editor.session.history.annotations.last?.id,
                     "Editor click outside commits text without spawning a duplicate box")
+        // Clicking the earlier rectangle while .text remains active selects it directly.
+        let earlierRect = original.boundingRect()
+        let earlierEdge = canvas.convert(canvas.viewPoint(for: CGPoint(x: earlierRect.midX, y: earlierRect.maxY)), to: nil)
+        guard let pd = NSEvent.mouseEvent(with: .leftMouseDown, location: earlierEdge, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+              let pu = NSEvent.mouseEvent(with: .leftMouseUp, location: earlierEdge, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+            throw VerificationError("Failed to synthesize earlier annotation selection in editor.")
+        }
+        canvas.mouseDown(with: pd)
+        canvas.mouseUp(with: pu)
+        try require(editor.session.selectedAnnotationID == annotationID && editor.session.tool == .text,
+                    "Editor clicking an earlier annotation selects it while .text tool remains active")
         model.undo()
         editor.session.selectForEditing(original)
         try sendKey(9, characters: "v", to: editor, window: window)
