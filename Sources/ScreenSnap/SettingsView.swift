@@ -306,7 +306,7 @@ private struct GeneralSettings: View {
     }
 
     private var aboutFooter: some View {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1"
 
         return HStack(spacing: 12) {
             appIcon

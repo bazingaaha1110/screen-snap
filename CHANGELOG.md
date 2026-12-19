@@ -4,6 +4,21 @@ All notable changes to `screen-snap` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-19
+
+### Added
+
+- **Live text border dragging.** Move active inline text annotations by dragging their outer border (with zoom-aware hit area, hand cursors, and CJK IME marked-text protection). Pressing `Esc` rolls back both text and position changes; `⌘↩` commits in a single undo step.
+- **Direct selection of previous annotations.** Click or hover any existing annotation—text, shapes, strokes, step counters, or redactions—even while a drawing tool is active, to select, move, resize, or double-click text to edit without switching back to `Select / Edit (V)`. Empty-space clicks continue drawing with the active tool.
+- **Keyboard nudge, duplicate, and layer order.** Nudge selected annotations by `1 pt` with arrow keys or `10 pt` with `⇧`/`⌥` + arrows in both Capture Overlay and Refine & Beautify (preserving selection nudging when no annotation is selected). Duplicate with `⌘D` (auto-incrementing step counters and clamping inside bounds), reorder layers across all 11 annotation types with `⌘]` / `⌘[` / `⇧⌘]` / `⇧⌘[`, or use the new right-click context menu. Updated the `?` shortcuts overlay and EN/ZH localization (353 keys).
+
+### Fixed
+
+- Clicking outside an active text editor now commits the text cleanly without passing the click through to create a new box or drag the selection.
+- Newly created annotations (including text and step counters) are now automatically selected while keeping the current tool active for continuous drawing.
+- Edge resize handles and dashed selection frames are no longer clipped by the Capture Overlay selection rect or the Refine & Beautify foreground rounded corner/output frame.
+- Hit testing now respects `tolerance` for text, step counters, filled shapes, and solid redaction areas, and both canvases accurately sync `InlineTextEditor` border/I-Beam cursors.
+
 ## [1.0.0] - 2026-12-12
 
 First public release of screen-snap for macOS 14.0 and later under the MIT License.
